@@ -68,7 +68,7 @@ ever read, shown or logged.
 Prebuilt `headset-switcher.exe` (Windows x64):
 [Releases](https://github.com/Willzman/HeadsetSwitcher/releases/latest).
 Every push is also built by GitHub Actions, and the `.exe` is attached to each run as an artifact.
-To publish a new release, push a tag such as `v0.1.1`.
+To publish a new release, bump `version` in `Cargo.toml` and merge to `main`.
 
 ## Build from source
 

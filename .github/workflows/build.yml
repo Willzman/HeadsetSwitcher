@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -29,8 +28,17 @@ jobs:
           name: headset-switcher
           path: target/release/headset-switcher.exe
 
+      # On main: publish a release for the Cargo.toml version if it doesn't exist yet.
+      # To ship a new release, bump `version` in Cargo.toml and merge to main.
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" target/release/headset-switcher.exe --title "${{ github.ref_name }}" --generate-notes
+        run: |
+          v="v$(cargo pkgid | sed 's/.*[#@]//')"
+          if gh release view "$v" >/dev/null 2>&1; then
+            echo "$v already released"
+          else
+            gh release create "$v" target/release/headset-switcher.exe --target "$GITHUB_SHA" --title "$v" --generate-notes
+          fi
