@@ -1,6 +1,6 @@
 [package]
 name = "headset-switcher"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Switches the Windows default playback device when a Logitech G PRO X 2 LIGHTSPEED headset powers on/off"
 license = "GPL-3.0-or-later"

@@ -1,8 +1,9 @@
 //! Notification-area icon: headset while audio goes to the headset, speakers
-//! otherwise. Right-click menu: Start with Windows, Check for updates, Exit.
+//! otherwise, dimmed headset when the dongle is missing. Right-click menu:
+//! Open settings, Start with Windows, Check for updates, Exit.
 
 use crate::headset::State;
-use crate::{startup, update};
+use crate::{config, startup, update};
 use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering::Relaxed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -17,13 +18,17 @@ const WM_QUIT_APP: u32 = WM_APP + 3;
 const ID_EXIT: usize = 1;
 const ID_STARTUP: usize = 2;
 const ID_UPDATE: usize = 3;
+const ID_SETTINGS: usize = 4;
+const CODE_MISSING: usize = 3;
 
 static HEADSET_ICO: &[u8] = include_bytes!("../assets/headset.ico");
 static SPEAKERS_ICO: &[u8] = include_bytes!("../assets/speakers.ico");
+static MISSING_ICO: &[u8] = include_bytes!("../assets/missing.ico");
 
 static STATE: AtomicU8 = AtomicU8::new(0);
 static ICON_ON: AtomicIsize = AtomicIsize::new(0);
 static ICON_OFF: AtomicIsize = AtomicIsize::new(0);
+static ICON_MISSING: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 /// Handle the worker thread uses to update the icon. Cheap to copy, thread-safe.
@@ -35,10 +40,15 @@ impl Notifier {
         self.post(WM_STATE, code(state));
     }
 
+    /// Show that the dongle is not connected.
+    pub fn set_missing(&self) {
+        self.post(WM_STATE, CODE_MISSING);
+    }
+
     /// Remove the icon and exit the app (used after an update was installed).
     pub fn quit(&self) {
         if self.0 == 0 {
-            std::process::exit(0);
+            crate::exit_app();
         }
         self.post(WM_QUIT_APP, 0);
     }
@@ -88,6 +98,7 @@ unsafe fn create_window() -> Option<HWND> {
         let size = GetSystemMetrics(SM_CXSMICON).max(16);
         ICON_ON.store(load_icon(HEADSET_ICO, size), Relaxed);
         ICON_OFF.store(load_icon(SPEAKERS_ICO, size), Relaxed);
+        ICON_MISSING.store(load_icon(MISSING_ICO, size), Relaxed);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
 
         let instance = GetModuleHandleW(None).ok()?;
@@ -155,6 +166,7 @@ unsafe fn show_menu(hwnd: HWND) {
         let checked = if startup::is_enabled() { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &title);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Open settings"));
         let _ = AppendMenuW(menu, MF_STRING | checked, ID_STARTUP, w!("Start with Windows"));
         let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("Check for updates"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -172,9 +184,13 @@ unsafe fn show_menu(hwnd: HWND) {
                     message(&e);
                 }
             }
+            ID_SETTINGS => {
+                // Notepad: .toml often has no associated app. Saved changes are picked up automatically.
+                let _ = std::process::Command::new("notepad.exe").arg(config::path()).spawn();
+            }
             ID_UPDATE => {
                 let notifier = Notifier(hwnd.0 as isize);
-                std::thread::spawn(move || match update::check() {
+                std::thread::spawn(move || match update::check(true) {
                     Ok(update::Outcome::UpToDate) => {
                         message(&format!("You have the latest version (v{}).", update::current_version()))
                     }
@@ -207,6 +223,7 @@ fn fill(nid: &mut NOTIFYICONDATAW) {
     let (icon, tip) = match STATE.load(Relaxed) {
         1 => (&ICON_ON, "HeadsetSwitcher: headset on"),
         2 => (&ICON_OFF, "HeadsetSwitcher: headset off, using speakers"),
+        3 => (&ICON_MISSING, "HeadsetSwitcher: PRO X 2 dongle not found"),
         _ => (&ICON_OFF, "HeadsetSwitcher: waiting for headset"),
     };
     nid.uFlags |= NIF_ICON | NIF_TIP;
