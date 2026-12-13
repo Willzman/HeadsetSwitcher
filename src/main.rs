@@ -3,40 +3,63 @@
 mod audio;
 mod config;
 mod headset;
+mod startup;
+mod tray;
+mod update;
 
 use headset::{Headset, State};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::core::{HSTRING, w};
+use windows::core::w;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Consecutive confirmed "off" readings needed before switching to speakers.
 const OFF_CONFIRMATIONS: u32 = 2;
-const RUN_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+/// First automatic update check after start, then the interval between checks.
+const UPDATE_FIRST: Duration = Duration::from_secs(60);
+const UPDATE_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--test") => test_mode(),
         Some("--install") => cli(install()),
         Some("--uninstall") => cli(uninstall()),
-        _ => run(),
+        Some("--after-update") => run(true),
+        _ => run(false),
     }
 }
 
-/// Background mode: no window, no console, no tray icon.
-fn run() {
-    if !single_instance() {
+/// Background mode: no window or console, just a tray icon.
+/// `after_update`: started by the updater, so wait for the old process to exit.
+fn run(after_update: bool) {
+    if !single_instance(after_update) {
         return;
     }
     std::panic::set_hook(Box::new(|info| config::log_error(&format!("panic: {info}"))));
+    // The tray owns the main thread (message loop); detection runs on a worker.
+    tray::run(|notifier| {
+        std::thread::spawn(move || background(notifier));
+    });
+}
+
+fn background(tray: tray::Notifier) {
     audio::init_com();
-    let cfg = config::load();
+    let (cfg, first_run) = config::load();
+    // Start with Windows by default; when enabled, keep the registered path current.
+    if (first_run || startup::is_enabled())
+        && let Err(e) = startup::enable()
+    {
+        config::log_error(&e);
+    }
+    if cfg.auto_update {
+        std::thread::spawn(move || auto_update(tray));
+    }
     let mut headset = Headset::new();
     let mut applied = State::Unknown; // state we last switched audio for
+    let mut shown = State::Unknown; // state shown in the tray
     let mut offs = 0;
 
     loop {
@@ -59,6 +82,10 @@ fn run() {
                 }
                 State::Unknown => return, // never treated as "off"
             };
+            if target != shown {
+                tray.set(target);
+                shown = target;
+            }
             // Switch only on a state change, so manual changes are left alone.
             if target != applied {
                 match switch_audio(&cfg, target == State::On) {
@@ -71,6 +98,19 @@ fn run() {
             headset = Headset::new();
             std::thread::sleep(POLL_INTERVAL);
         }
+    }
+}
+
+fn auto_update(tray: tray::Notifier) {
+    std::thread::sleep(UPDATE_FIRST);
+    update::cleanup(); // the previous version has exited by now
+    loop {
+        match update::check() {
+            Ok(update::Outcome::Restarting) => tray.quit(),
+            Ok(update::Outcome::UpToDate) => {}
+            Err(e) => config::log_error(&format!("update check: {e}")),
+        }
+        std::thread::sleep(UPDATE_EVERY);
     }
 }
 
@@ -94,7 +134,7 @@ fn test_mode() {
         }
     }
     audio::init_com();
-    let cfg = config::load();
+    let (cfg, _) = config::load();
     println!("Config: {}", config::dir().join("config.toml").display());
     if let Ok(devices) = audio::playback_devices() {
         let headset = audio::find(&devices, &cfg.headset, None);
@@ -116,42 +156,33 @@ fn test_mode() {
     }
 }
 
-fn single_instance() -> bool {
-    unsafe {
-        // The handle is intentionally never closed: it lives as long as the process.
-        match CreateMutexW(None, true, w!("Local\\HeadsetSwitcher.SingleInstance")) {
-            Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
-            Err(_) => true,
+fn single_instance(wait: bool) -> bool {
+    // After an update, the old version may still be exiting: retry for ~10 s.
+    for _ in 0..if wait { 40 } else { 1 } {
+        unsafe {
+            // On success the handle is intentionally never closed: it lives as long as the process.
+            match CreateMutexW(None, true, w!("Local\\HeadsetSwitcher.SingleInstance")) {
+                Ok(h) if GetLastError() == ERROR_ALREADY_EXISTS => {
+                    let _ = CloseHandle(h);
+                }
+                _ => return true,
+            }
         }
+        std::thread::sleep(Duration::from_millis(250));
     }
+    false
 }
 
 fn install() -> Result<String, String> {
+    startup::enable()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let value: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            RUN_KEY,
-            &HSTRING::from(config::APP_NAME),
-            REG_SZ.0,
-            Some(value.as_ptr().cast()),
-            (value.len() * 2) as u32,
-        )
-        .ok()
-        .map_err(|e| format!("registry write failed: {e}"))?;
-    }
     let _ = std::process::Command::new(&exe).spawn();
     Ok(format!("Installed: {} now runs at sign-in (and has been started).", exe.display()))
 }
 
 fn uninstall() -> Result<String, String> {
-    unsafe {
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, &HSTRING::from(config::APP_NAME))
-            .ok()
-            .map_err(|e| format!("registry delete failed: {e}"))?;
-    }
-    Ok("Removed from startup. End the running instance in Task Manager if needed.".into())
+    startup::disable()?;
+    Ok("Removed from startup. Right-click the tray icon and choose Exit to stop it.".into())
 }
 
 fn cli(result: Result<String, String>) {

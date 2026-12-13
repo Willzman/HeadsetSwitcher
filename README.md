@@ -2,8 +2,20 @@
 
 A tiny Windows background app that moves the default playback device to your
 speakers when a **Logitech G PRO X 2 LIGHTSPEED** headset turns off (or
-auto-sleeps), and back to the headset when it turns on. There's no window, tray
-icon or notification. It only does the switching.
+auto-sleeps), and back to the headset when it turns on. There's no window or
+notification, just a tray icon: a blue headset while audio goes to the headset,
+and grey bookshelf speakers otherwise. Hover over it for the current state.
+
+Right-click the tray icon for:
+
+- **Start with Windows**: a checkmark shows it's on. It's turned on automatically the first time you run the app.
+- **Check for updates**: checks for a newer version and installs it now.
+- **Exit**: quits the app.
+
+The app also updates itself. About a minute after it starts, and then every 12
+hours, it checks this repo's [latest release](https://github.com/Willzman/HeadsetSwitcher/releases/latest).
+If there's a newer version, it downloads the `.exe`, replaces itself in place and
+restarts. To turn this off, set `auto_update = false` in `config.toml`.
 
 ## How detection works (ported from HeadsetControl)
 
@@ -59,6 +71,7 @@ ever read, shown or logged.
     ```toml
     headset = "PRO X 2"
     speakers = "Speakers (Realtek(R) Audio)"   # first other active playback device
+    auto_update = true
     ```
     Each value can be an endpoint ID or part of the device name (case-insensitive). If `speakers` is empty, the app uses the first active device that isn't the headset. Restart the app after editing.
   - `error.log` records errors only, and the same message is never written twice in a row. It's reset once it passes 512 KB.
@@ -98,7 +111,9 @@ headset and speaker endpoints it resolved from the config. Turn the headset off
 and on to watch it change. Press Ctrl+C to stop. Because this is a windowless
 app, your shell prompt may come back right away and the output will print under it.
 
-Add it to startup. This writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` and starts the app now:
+The tray menu's **Start with Windows** item manages startup. It writes
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. The same thing is
+available from the command line. This adds the app to startup and starts it now:
 
 ```bash
 headset-switcher.exe --install
@@ -110,7 +125,7 @@ Remove it from startup:
 headset-switcher.exe --uninstall
 ```
 
-To stop it, end `headset-switcher.exe` in Task Manager.
+To stop it, right-click the tray icon and choose **Exit**, or end `headset-switcher.exe` in Task Manager.
 
 ## Code layout
 
@@ -120,4 +135,8 @@ To stop it, end `headset-switcher.exe` in Task Manager.
 | `src/headset/mod.rs` | hidapi device handling, request/reply matching, events |
 | `src/audio.rs` | Core Audio enumeration, `IPolicyConfig::SetDefaultEndpoint` |
 | `src/config.rs` | `config.toml` and `error.log` |
+| `src/tray.rs` | Tray icon and menu (hidden window + message loop), re-adds the icon if Explorer restarts |
+| `src/startup.rs` | Start with Windows (HKCU Run key) |
+| `src/update.rs` | Self-update from GitHub Releases over WinHTTP |
+| `assets/*.ico` | Tray icons (`headset.ico`, `speakers.ico`); `headset.ico` is also the .exe icon (`build.rs`) |
 | `src/main.rs` | Background loop, debounce, `--test` / `--install` / `--uninstall`, single instance |
