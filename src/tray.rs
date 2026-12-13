@@ -1,21 +1,25 @@
-//! Notification-area icon: blue speaker while audio goes to the headset,
-//! grey speaker otherwise. Right-click → Exit.
+//! Notification-area icon: headset while audio goes to the headset, speakers
+//! otherwise. Right-click menu: Start with Windows, Check for updates, Exit.
 
 use crate::headset::State;
+use crate::{startup, update};
 use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering::Relaxed};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_STATE: u32 = WM_APP + 2;
+const WM_QUIT_APP: u32 = WM_APP + 3;
 const ID_EXIT: usize = 1;
+const ID_STARTUP: usize = 2;
+const ID_UPDATE: usize = 3;
 
-static HEADSET_ICO: &[u8] = include_bytes!("../assets/on.ico");
-static SPEAKER_ICO: &[u8] = include_bytes!("../assets/off.ico");
+static HEADSET_ICO: &[u8] = include_bytes!("../assets/headset.ico");
+static SPEAKERS_ICO: &[u8] = include_bytes!("../assets/speakers.ico");
 
 static STATE: AtomicU8 = AtomicU8::new(0);
 static ICON_ON: AtomicIsize = AtomicIsize::new(0);
@@ -28,9 +32,21 @@ pub struct Notifier(isize);
 
 impl Notifier {
     pub fn set(&self, state: State) {
+        self.post(WM_STATE, code(state));
+    }
+
+    /// Remove the icon and exit the app (used after an update was installed).
+    pub fn quit(&self) {
+        if self.0 == 0 {
+            std::process::exit(0);
+        }
+        self.post(WM_QUIT_APP, 0);
+    }
+
+    fn post(&self, msg: u32, wparam: usize) {
         if self.0 != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(self.0 as _)), WM_STATE, WPARAM(code(state)), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(self.0 as _)), msg, WPARAM(wparam), LPARAM(0));
             }
         }
     }
@@ -71,7 +87,7 @@ unsafe fn create_window() -> Option<HWND> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let size = GetSystemMetrics(SM_CXSMICON).max(16);
         ICON_ON.store(load_icon(HEADSET_ICO, size), Relaxed);
-        ICON_OFF.store(load_icon(SPEAKER_ICO, size), Relaxed);
+        ICON_OFF.store(load_icon(SPEAKERS_ICO, size), Relaxed);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
 
         let instance = GetModuleHandleW(None).ok()?;
@@ -112,6 +128,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
                 LRESULT(0)
             }
+            WM_QUIT_APP => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
             WM_TRAY => {
                 let event = lparam.0 as u32;
                 if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
@@ -131,15 +151,45 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        let title = HSTRING::from(format!("HeadsetSwitcher v{}", update::current_version()));
+        let checked = if startup::is_enabled() { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &title);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING | checked, ID_STARTUP, w!("Start with Windows"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_UPDATE, w!("Check for updates"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd); // required so the menu closes when clicking elsewhere
         let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, None, hwnd, None);
         let _ = DestroyMenu(menu);
-        if cmd.0 as usize == ID_EXIT {
-            PostQuitMessage(0);
+        match cmd.0 as usize {
+            ID_EXIT => PostQuitMessage(0),
+            ID_STARTUP => {
+                let result = if checked == MF_CHECKED { startup::disable() } else { startup::enable() };
+                if let Err(e) = result {
+                    message(&e);
+                }
+            }
+            ID_UPDATE => {
+                let notifier = Notifier(hwnd.0 as isize);
+                std::thread::spawn(move || match update::check() {
+                    Ok(update::Outcome::UpToDate) => {
+                        message(&format!("You have the latest version (v{}).", update::current_version()))
+                    }
+                    Ok(update::Outcome::Restarting) => notifier.quit(),
+                    Err(e) => message(&format!("Update check failed: {e}")),
+                });
+            }
+            _ => {}
         }
+    }
+}
+
+fn message(text: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!("HeadsetSwitcher"), MB_OK | MB_ICONINFORMATION);
     }
 }
 

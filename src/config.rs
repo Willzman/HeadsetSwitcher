@@ -15,6 +15,13 @@ pub struct Config {
     /// Endpoint ID or part of the playback device name. Empty = first active
     /// playback device that is not the headset.
     pub speakers: String,
+    /// Install new releases from GitHub automatically.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 pub fn dir() -> PathBuf {
@@ -23,13 +30,17 @@ pub fn dir() -> PathBuf {
 }
 
 /// Load the config, creating it with defaults if it does not exist.
-pub fn load() -> Config {
+/// The flag is true when the file was just created (first run).
+pub fn load() -> (Config, bool) {
     let path = dir().join("config.toml");
     match fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-            log_error(&format!("invalid {}: {e}; using defaults", path.display()));
-            defaults()
-        }),
+        Ok(text) => {
+            let cfg = toml::from_str(&text).unwrap_or_else(|e| {
+                log_error(&format!("invalid {}: {e}; using defaults", path.display()));
+                defaults()
+            });
+            (cfg, false)
+        }
         Err(_) => {
             let cfg = defaults();
             let body = toml::to_string(&cfg).unwrap_or_default();
@@ -40,7 +51,7 @@ pub fn load() -> Config {
             if let Err(e) = fs::create_dir_all(dir()).and_then(|_| fs::write(&path, text)) {
                 log_error(&format!("cannot write {}: {e}", path.display()));
             }
-            cfg
+            (cfg, true)
         }
     }
 }
@@ -52,7 +63,7 @@ fn defaults() -> Config {
     let speakers = audio::find(&devices, "", head_id.as_deref())
         .map(|d| d.name.clone())
         .unwrap_or_default();
-    Config { headset, speakers }
+    Config { headset, speakers, auto_update: true }
 }
 
 /// Append one line to error.log. Identical consecutive messages are dropped so a
