@@ -32,7 +32,7 @@ pub fn dir() -> PathBuf {
 /// Load the config, creating it with defaults if it does not exist.
 /// The flag is true when the file was just created (first run).
 pub fn load() -> (Config, bool) {
-    let path = dir().join("config.toml");
+    let path = path();
     match fs::read_to_string(&path) {
         Ok(text) => {
             let cfg = toml::from_str(&text).unwrap_or_else(|e| {
@@ -46,12 +46,39 @@ pub fn load() -> (Config, bool) {
             let body = toml::to_string(&cfg).unwrap_or_default();
             let text = format!(
                 "# HeadsetSwitcher settings. Each value is an endpoint ID or part of the\n\
-                 # playback device name (case-insensitive). Restart the app after editing.\n{body}"
+                 # playback device name (case-insensitive). Changes apply when you save.\n{body}"
             );
             if let Err(e) = fs::create_dir_all(dir()).and_then(|_| fs::write(&path, text)) {
                 log_error(&format!("cannot write {}: {e}", path.display()));
             }
             (cfg, true)
+        }
+    }
+}
+
+pub fn path() -> PathBuf {
+    dir().join("config.toml")
+}
+
+/// Last-modified time of config.toml, if it exists.
+pub fn modified() -> Option<std::time::SystemTime> {
+    fs::metadata(path()).and_then(|m| m.modified()).ok()
+}
+
+/// Reload config.toml if it changed since `stamp`. An invalid file is logged
+/// and ignored (the current settings stay in effect).
+pub fn reload_if_changed(stamp: &mut Option<std::time::SystemTime>) -> Option<Config> {
+    let now = modified();
+    if now.is_none() || now == *stamp {
+        return None;
+    }
+    *stamp = now;
+    let text = fs::read_to_string(path()).ok()?;
+    match toml::from_str(&text) {
+        Ok(cfg) => Some(cfg),
+        Err(e) => {
+            log_error(&format!("invalid {}: {e}; keeping previous settings", path().display()));
+            None
         }
     }
 }

@@ -9,8 +9,9 @@ mod update;
 
 use headset::{Headset, State};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::time::Duration;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::w;
@@ -21,6 +22,11 @@ const OFF_CONFIRMATIONS: u32 = 2;
 /// First automatic update check after start, then the interval between checks.
 const UPDATE_FIRST: Duration = Duration::from_secs(60);
 const UPDATE_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// Consecutive readings without the dongle before the tray shows "not found".
+const MISSING_CONFIRMATIONS: u32 = 2;
+
+/// The single-instance mutex, released by `exit_app`.
+static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
@@ -43,6 +49,20 @@ fn run(after_update: bool) {
     tray::run(|notifier| {
         std::thread::spawn(move || background(notifier));
     });
+    exit_app();
+}
+
+/// Release the single instance, let a just-installed update prove itself
+/// (rolling back if needed), then exit.
+pub fn exit_app() -> ! {
+    let mutex = INSTANCE_MUTEX.swap(0, Relaxed);
+    if mutex != 0 {
+        unsafe {
+            let _ = CloseHandle(HANDLE(mutex as _));
+        }
+    }
+    update::finish_pending();
+    std::process::exit(0);
 }
 
 fn background(tray: tray::Notifier) {
@@ -54,20 +74,42 @@ fn background(tray: tray::Notifier) {
     {
         config::log_error(&e);
     }
-    if cfg.auto_update {
-        std::thread::spawn(move || auto_update(tray));
-    }
+    let mut cfg = cfg;
+    let mut cfg_stamp = config::modified();
+    update::AUTO_ENABLED.store(cfg.auto_update, Relaxed);
+    std::thread::spawn(move || auto_update(tray));
     let mut headset = Headset::new();
     let mut applied = State::Unknown; // state we last switched audio for
     let mut shown = State::Unknown; // state shown in the tray
     let mut offs = 0;
+    let mut missing = 0;
+    let mut reported_healthy = false;
 
     loop {
         let step = catch_unwind(AssertUnwindSafe(|| {
+            // Pick up edits to config.toml, and re-apply the audio device.
+            if let Some(new) = config::reload_if_changed(&mut cfg_stamp) {
+                update::AUTO_ENABLED.store(new.auto_update, Relaxed);
+                cfg = new;
+                applied = State::Unknown;
+            }
             let state = headset.read_state(POLL_INTERVAL);
             if let Some(e) = headset.last_error.take() {
                 config::log_error(&e);
             }
+            if !reported_healthy {
+                update::report_healthy(); // first loop done: tell the updater we work
+                reported_healthy = true;
+            }
+            if state == State::Unknown && !headset.dongle_present() {
+                missing += 1;
+                if missing == MISSING_CONFIRMATIONS {
+                    tray.set_missing();
+                    shown = State::Unknown;
+                }
+                return;
+            }
+            missing = 0;
             let target = match state {
                 State::On => {
                     offs = 0;
@@ -105,7 +147,11 @@ fn auto_update(tray: tray::Notifier) {
     std::thread::sleep(UPDATE_FIRST);
     update::cleanup(); // the previous version has exited by now
     loop {
-        match update::check() {
+        if !update::AUTO_ENABLED.load(Relaxed) {
+            std::thread::sleep(UPDATE_EVERY);
+            continue;
+        }
+        match update::check(false) {
             Ok(update::Outcome::Restarting) => tray.quit(),
             Ok(update::Outcome::UpToDate) => {}
             Err(e) => config::log_error(&format!("update check: {e}")),
@@ -160,12 +206,16 @@ fn single_instance(wait: bool) -> bool {
     // After an update, the old version may still be exiting: retry for ~10 s.
     for _ in 0..if wait { 40 } else { 1 } {
         unsafe {
-            // On success the handle is intentionally never closed: it lives as long as the process.
+            // The handle is kept until exit_app, so other instances see us running.
             match CreateMutexW(None, true, w!("Local\\HeadsetSwitcher.SingleInstance")) {
                 Ok(h) if GetLastError() == ERROR_ALREADY_EXISTS => {
                     let _ = CloseHandle(h);
                 }
-                _ => return true,
+                Ok(h) => {
+                    INSTANCE_MUTEX.store(h.0 as isize, Relaxed);
+                    return true;
+                }
+                Err(_) => return true,
             }
         }
         std::thread::sleep(Duration::from_millis(250));

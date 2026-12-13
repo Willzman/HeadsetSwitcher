@@ -58,6 +58,11 @@ impl Headset {
         state
     }
 
+    /// False when the dongle could not be found or opened on the last attempt.
+    pub fn dongle_present(&self) -> bool {
+        self.dev.is_some()
+    }
+
     fn query(&mut self) -> State {
         if !self.ensure_open() {
             return State::Unknown;

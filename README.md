@@ -4,10 +4,12 @@ A tiny Windows background app that moves the default playback device to your
 speakers when a **Logitech G PRO X 2 LIGHTSPEED** headset turns off (or
 auto-sleeps), and back to the headset when it turns on. There's no window or
 notification, just a tray icon: a blue headset while audio goes to the headset,
-and grey bookshelf speakers otherwise. Hover over it for the current state.
+and grey bookshelf speakers otherwise. A dimmed headset means the USB dongle
+isn't connected. Hover over the icon for the current state.
 
 Right-click the tray icon for:
 
+- **Open settings**: opens `config.toml` in Notepad. Changes apply as soon as you save.
 - **Start with Windows**: a checkmark shows it's on. It's turned on automatically the first time you run the app.
 - **Check for updates**: checks for a newer version and installs it now.
 - **Exit**: quits the app.
@@ -16,6 +18,10 @@ The app also updates itself. About a minute after it starts, and then every 12
 hours, it checks this repo's [latest release](https://github.com/Willzman/HeadsetSwitcher/releases/latest).
 If there's a newer version, it downloads the `.exe`, replaces itself in place and
 restarts. To turn this off, set `auto_update = false` in `config.toml`.
+
+If a new version doesn't start properly (it has to report back within 45 s), the
+app puts the previous version back, restarts it, notes this in `error.log`, and
+skips that release in automatic checks. **Check for updates** still offers it.
 
 ## How detection works (ported from HeadsetControl)
 
@@ -73,7 +79,7 @@ ever read, shown or logged.
     speakers = "Speakers (Realtek(R) Audio)"   # first other active playback device
     auto_update = true
     ```
-    Each value can be an endpoint ID or part of the device name (case-insensitive). If `speakers` is empty, the app uses the first active device that isn't the headset. Restart the app after editing.
+    Each value can be an endpoint ID or part of the device name (case-insensitive). If `speakers` is empty, the app uses the first active device that isn't the headset. Changes are picked up automatically when you save, and the matching device is applied again. If the file has an error, the previous settings stay in effect and the error goes to `error.log`.
   - `error.log` records errors only, and the same message is never written twice in a row. It's reset once it passes 512 KB.
 
 ## Download
@@ -137,6 +143,6 @@ To stop it, right-click the tray icon and choose **Exit**, or end `headset-switc
 | `src/config.rs` | `config.toml` and `error.log` |
 | `src/tray.rs` | Tray icon and menu (hidden window + message loop), re-adds the icon if Explorer restarts |
 | `src/startup.rs` | Start with Windows (HKCU Run key) |
-| `src/update.rs` | Self-update from GitHub Releases over WinHTTP |
-| `assets/*.ico` | Tray icons (`headset.ico`, `speakers.ico`); `headset.ico` is also the .exe icon (`build.rs`) |
+| `src/update.rs` | Self-update from GitHub Releases over WinHTTP, with health check and rollback |
+| `assets/*.ico` | Tray icons (`headset.ico`, `speakers.ico`, `missing.ico`); `headset.ico` is also the .exe icon (`build.rs`) |
 | `src/main.rs` | Background loop, debounce, `--test` / `--install` / `--uninstall`, single instance |
