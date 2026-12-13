@@ -63,7 +63,14 @@ ever read, shown or logged.
     Each value can be an endpoint ID or part of the device name (case-insensitive). If `speakers` is empty, the app uses the first active device that isn't the headset. Restart the app after editing.
   - `error.log` records errors only, and the same message is never written twice in a row. It's reset once it passes 512 KB.
 
-## Build
+## Download
+
+Prebuilt `headset-switcher.exe` (Windows x64):
+[Releases](https://github.com/Willzman/HeadsetSwitcher/releases/latest).
+Every push is also built by GitHub Actions, and the `.exe` is attached to each run as an artifact.
+To publish a new release, push a tag such as `v0.1.1`.
+
+## Build from source
 
 Requirements (on Windows 10/11 x64):
 
