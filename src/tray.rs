@@ -1,5 +1,5 @@
-//! Notification-area icon: headset icon while audio goes to the headset,
-//! speaker icon otherwise. Right-click → Exit.
+//! Notification-area icon: blue speaker while audio goes to the headset,
+//! grey speaker otherwise. Right-click → Exit.
 
 use crate::headset::State;
 use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -14,8 +14,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_STATE: u32 = WM_APP + 2;
 const ID_EXIT: usize = 1;
 
-static HEADSET_ICO: &[u8] = include_bytes!("../assets/headset.ico");
-static SPEAKER_ICO: &[u8] = include_bytes!("../assets/speaker.ico");
+static HEADSET_ICO: &[u8] = include_bytes!("../assets/on.ico");
+static SPEAKER_ICO: &[u8] = include_bytes!("../assets/off.ico");
 
 static STATE: AtomicU8 = AtomicU8::new(0);
 static ICON_ON: AtomicIsize = AtomicIsize::new(0);
