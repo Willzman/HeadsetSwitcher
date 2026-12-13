@@ -3,6 +3,7 @@
 mod audio;
 mod config;
 mod headset;
+mod tray;
 
 use headset::{Headset, State};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,16 +28,24 @@ fn main() {
     }
 }
 
-/// Background mode: no window, no console, no tray icon.
+/// Background mode: no window or console, just a tray icon.
 fn run() {
     if !single_instance() {
         return;
     }
     std::panic::set_hook(Box::new(|info| config::log_error(&format!("panic: {info}"))));
+    // The tray owns the main thread (message loop); detection runs on a worker.
+    tray::run(|notifier| {
+        std::thread::spawn(move || background(notifier));
+    });
+}
+
+fn background(tray: tray::Notifier) {
     audio::init_com();
     let cfg = config::load();
     let mut headset = Headset::new();
     let mut applied = State::Unknown; // state we last switched audio for
+    let mut shown = State::Unknown; // state shown in the tray
     let mut offs = 0;
 
     loop {
@@ -59,6 +68,10 @@ fn run() {
                 }
                 State::Unknown => return, // never treated as "off"
             };
+            if target != shown {
+                tray.set(target);
+                shown = target;
+            }
             // Switch only on a state change, so manual changes are left alone.
             if target != applied {
                 match switch_audio(&cfg, target == State::On) {

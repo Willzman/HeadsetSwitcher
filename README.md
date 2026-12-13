@@ -2,8 +2,10 @@
 
 A tiny Windows background app that moves the default playback device to your
 speakers when a **Logitech G PRO X 2 LIGHTSPEED** headset turns off (or
-auto-sleeps), and back to the headset when it turns on. There's no window, tray
-icon or notification. It only does the switching.
+auto-sleeps), and back to the headset when it turns on. There's no window or
+notification, just a tray icon: a blue headset while audio goes to the headset,
+and a grey speaker otherwise. Hover over it for the current state, or right-click
+it and choose **Exit** to quit.
 
 ## How detection works (ported from HeadsetControl)
 
@@ -110,7 +112,7 @@ Remove it from startup:
 headset-switcher.exe --uninstall
 ```
 
-To stop it, end `headset-switcher.exe` in Task Manager.
+To stop it, right-click the tray icon and choose **Exit**, or end `headset-switcher.exe` in Task Manager.
 
 ## Code layout
 
@@ -120,4 +122,6 @@ To stop it, end `headset-switcher.exe` in Task Manager.
 | `src/headset/mod.rs` | hidapi device handling, request/reply matching, events |
 | `src/audio.rs` | Core Audio enumeration, `IPolicyConfig::SetDefaultEndpoint` |
 | `src/config.rs` | `config.toml` and `error.log` |
+| `src/tray.rs` | Tray icon (hidden window + message loop), Exit menu, re-adds the icon if Explorer restarts |
+| `assets/*.ico` | Tray icons; `headset.ico` is also the .exe icon (`build.rs`) |
 | `src/main.rs` | Background loop, debounce, `--test` / `--install` / `--uninstall`, single instance |
